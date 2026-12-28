@@ -62,7 +62,8 @@ describe("w 组：权重与并发", () => {
       `SELECT count(*) FROM okrapp_keyresult WHERE objective_id = $1`,
       [oid],
     );
-    expect(cnt, "w2 回滚后 KR 数").toBe(1);
+    // pg 驱动把 count(*)（bigint）解析为字符串，计数断言显式转数字
+    expect(Number(cnt), "w2 回滚后 KR 数").toBe(1);
   });
 
   it("w3 并发两请求各增一条 KR：恰一条成功，权重和恰 100", async () => {
@@ -96,7 +97,7 @@ describe("w 组：权重与并发", () => {
       `SELECT count(*) FROM okrapp_keyresult WHERE objective_id = $1`,
       [oid],
     );
-    expect(cnt, "w3 最终 KR 数").toBe(2);
+    expect(Number(cnt), "w3 最终 KR 数").toBe(2);
   });
 
   it("w4 更新权重致总和不合法 422（单条超限与总和超限都拦）", async () => {
@@ -118,9 +119,10 @@ describe("w 组：权重与并发", () => {
     expect(over.status, "w4 单条超限应 422").toBe(422);
 
     // 单条合法但总和 101：422（更新路径同样受总和约束）
+    // kr1=60.00、kr2=40.00；60→61 后总和 61+40=101 > 100
     const sumBad = await api("PATCH", `/api/key-results/${kr1.key_result_id}`, {
       code: CAST.vowner,
-      body: { weight: "41.00" },
+      body: { weight: "61.00" },
     });
     expect(sumBad.status, "w4 总和超限应 422").toBe(422);
 
