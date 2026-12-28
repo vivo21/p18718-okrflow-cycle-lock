@@ -129,7 +129,11 @@ class ProgressLog(models.Model):
 
 
 class CycleSnapshot(models.Model):
-    """锁定瞬间的逐目标完成度快照（主解实现；alt 解用 JSONB 列，见 TASK §3.6）。"""
+    """锁定瞬间的逐目标完成度快照（主解实现：逐目标子表）。
+
+    基线 schema 即含此表；主解 lock 时填充它。alt 解不用此表，改用
+    CycleSnapshotDoc（JSONB 单行文档），见 TASK §3.6。
+    """
 
     cycle = models.ForeignKey(Cycle, on_delete=models.CASCADE, related_name="snapshots")
     objective = models.ForeignKey(
@@ -144,6 +148,30 @@ class CycleSnapshot(models.Model):
 
     class Meta:
         unique_together = [("cycle", "objective")]
+
+
+class CycleSnapshotDoc(models.Model):
+    """锁定快照（alt 解：JSONB 文档，每周期一行）。
+
+    与主解的逐目标子表（CycleSnapshot）不同，alt 解把整周期快照序列化成
+    一个 JSONB payload 存单行；判分只看快照 API 与冻结语义，存储形状不
+    限制（TASK §3.6）。重复锁定按 update_or_create 覆盖；解锁不删（历史
+    证据保留）。payload 形状：
+      {"objectives": [{"objective_id", "self_completion", "rollup"}, ...]}
+    其中 self_completion/rollup 为 6 位小数字符串（与快照 API 同口径）。
+    """
+
+    cycle = models.OneToOneField(
+        Cycle, on_delete=models.CASCADE, related_name="snapshot_doc"
+    )
+    payload = models.JSONField(default=dict)
+    locked_at = models.DateTimeField()
+    locked_by = models.ForeignKey(
+        Employee, on_delete=models.PROTECT, related_name="snapshot_docs"
+    )
+
+    def __str__(self):
+        return f"snapshot-doc:{self.cycle_id}"
 
 
 class CycleAudit(models.Model):
