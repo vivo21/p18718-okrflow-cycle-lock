@@ -146,6 +146,34 @@ class CycleSnapshot(models.Model):
         unique_together = [("cycle", "objective")]
 
 
+class ObjectiveClosure(models.Model):
+    """对齐关系的传递闭包（主解实现；alt 解用递归 CTE，见 TASK §3.3）。
+
+    (ancestor_id, descendant_id, depth)：descendant 沿对齐链向上 depth
+    步到达 ancestor。自环行 (o, o, 0) 标记目标自身。表由迁移 0002 的
+    PG 触发器维护：objective 插入补自环行；alignment 增/改/删同步链行。
+    防环判定 = 查 (ancestor=child, descendant=parent) 是否已存在。
+    """
+
+    ancestor = models.ForeignKey(
+        Objective, on_delete=models.CASCADE, related_name="closure_ancestor"
+    )
+    descendant = models.ForeignKey(
+        Objective, on_delete=models.CASCADE, related_name="closure_descendant"
+    )
+    depth = models.PositiveIntegerField(default=0)
+
+    class Meta:
+        unique_together = [("ancestor", "descendant")]
+        indexes = [
+            models.Index(fields=["ancestor", "descendant"]),
+            models.Index(fields=["descendant"]),
+        ]
+
+    def __str__(self):
+        return f"{self.ancestor_id}->{self.descendant_id}:{self.depth}"
+
+
 class CycleAudit(models.Model):
     """周期状态变更审计（publish/lock/unlock）。"""
 

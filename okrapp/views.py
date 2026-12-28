@@ -1,18 +1,27 @@
-"""okrflow API 视图（DRF APIView，JSON in/out）。
+"""okrflow API 视图（参考解：DRF APIView，JSON in/out）。
 
-端点契约见 TASK §5。基线缺陷（D1–D6）分布在各视图的注释处；
-solution 补丁逐处收口。所有错误经 okrapp.errors.okr_exception_handler
-归一为 {"code", "detail", ...}。
+端点契约见 TASK §5。相对基线的收口（缺陷编号见 TASK §2）：
+- 写门禁：locked 一律 409；published 拦结构性写（进度更新放行），
+  统一走 services.assert_cycle_write；
+- 可见性（D5）：详情/列表/搜索/树/导出按 can_readObjective /
+  visible_objectives_queryset 过滤，不可见 404 不泄漏存在性；
+- 权重（D2）：KR 增路超和 409、改路超和 422，事务内行锁串行化；
+- 防环（D3）：对齐 POST/PATCH 同走 services.assert_alignment_write
+  （闭包表 + 兄弟权重和）；
+- 进度（D4）：services.update_progress 版本比对 + 留痕；
+- 查询（D6）：列表/树/导出/快照经 CycleGraph 一次聚合取全。
+所有错误经 okrapp.errors.okr_exception_handler 归一为 {"code","detail"}。
 """
 import csv
 import io
 import json
 from decimal import Decimal
 
-from django.db import IntegrityError, transaction
+from django.db import transaction
 from django.http import HttpResponse, JsonResponse
-from django.utils import timezone
-from django.views import View
+# 必须用 APIView：错误体归一靠 REST_FRAMEWORK["EXCEPTION_HANDLER"]，
+# 该处理器只被 DRF 的 dispatch→handle_exception 调用；django View 抛
+# OkrError 会变成未捕获异常（500），错误码契约全破。
 from rest_framework.views import APIView
 
 from . import services
@@ -20,12 +29,10 @@ from .auth import require_employee
 from .errors import OkrError
 from .models import (
     Cycle,
-    CycleAudit,
     CycleSnapshot,
     KeyResult,
     Objective,
     ObjectiveAlignment,
-    ProgressLog,
 )
 
 
@@ -66,26 +73,9 @@ def _get_kr(krid) -> KeyResult:
 
 def _require_owner(emp, objective):
     """结构写权限：不可见 → 404（不泄漏存在性）；可见非 owner → 403。"""
-    if not services.can_readObjective(emp, objective):
-        raise OkrError(404, "objective_not_found", "目标不存在")
+    services.assert_readable(emp, objective)
     if objective.owner_id != emp.id:
         raise OkrError(403, "forbidden", "只有目标所有者可以修改结构")
-
-
-def _objective_brief(emp, objective, rollup=None, weight_sum=None, kr_count=None):
-    return {
-        "objective_id": objective.id,
-        "cycle_id": objective.cycle_id,
-        "owner_id": objective.owner_id,
-        "title": objective.title,
-        "visibility": objective.visibility,
-        "weight_sum": str(services.q2(weight_sum)) if weight_sum is not None else None,
-        "kr_count": kr_count,
-        "self_completion": str(rollup and services.q6(rollup)) if rollup is not None else None,
-        "rollup": str(services.q6(rollup)) if rollup is not None else None,
-        "aligned_to": None,
-        "align_weight": None,
-    }
 
 
 # ---------------------------------------------------------------------------
@@ -134,7 +124,6 @@ class CyclePublishApi(APIView):
         if err:
             return err
         cycle = _get_cycle(cid)
-        # D1：无权重计划完整性校验、无审计（基线）
         return JsonResponse(services.publish_cycle(cycle, emp))
 
 
@@ -144,7 +133,6 @@ class CycleLockApi(APIView):
         if err:
             return err
         cycle = _get_cycle(cid)
-        # D1：不校验角色/前置状态、不落快照、不写审计（基线）
         return JsonResponse(services.lock_cycle(cycle, emp))
 
 
@@ -154,7 +142,6 @@ class CycleUnlockApi(APIView):
         if err:
             return err
         cycle = _get_cycle(cid)
-        # D1：不校验角色（基线）
         return JsonResponse(services.unlock_cycle(cycle, emp))
 
 
@@ -164,7 +151,6 @@ class CycleSnapshotApi(APIView):
         if err:
             return err
         cycle = _get_cycle(cid)
-        # D1：基线无快照可导出
         snaps = CycleSnapshot.objects.filter(cycle_id=cycle.id).order_by("objective_id")
         if not snaps.exists():
             raise OkrError(404, "snapshot_not_found", "该周期没有锁定快照")
@@ -196,18 +182,18 @@ class ObjectiveListApi(APIView):
             return err
         cycle_id = request.GET.get("cycle_id")
         keyword = request.GET.get("q", "").strip()
-        qs = Objective.objects.select_related("owner").order_by("id")
-        if cycle_id:
-            qs = qs.filter(cycle_id=cycle_id)
-        if keyword:
-            qs = qs.filter(title__icontains=keyword)
-        # D5：基线不按可见性过滤（solution 改 services.visible_objectives_queryset）
+        # D6 收口：CycleGraph 一次聚合取全（目标+KR 聚合一条 SQL），
+        # 可见性与关键词在 Python 侧过滤，无逐目标 SQL。
+        if not cycle_id:
+            raise OkrError(422, "cycle_id_required", "缺少 cycle_id")
+        graph = services.CycleGraph(int(cycle_id))
         items = []
-        for obj in qs:
-            # D6：进度页逐目标发 SQL 算完成度（N+1）；solution 改单条聚合
-            krs = list(KeyResult.objects.filter(objective_id=obj.id).values_list("weight", "progress"))
-            weight_sum = sum((w for w, _ in krs), Decimal("0"))
-            acc = sum((w * p for w, p in krs), Decimal("0"))
+        for obj in graph.objectives:
+            if not services.can_readObjective(emp, obj):
+                continue
+            if keyword and keyword.lower() not in obj.title.lower():
+                continue
+            agg = graph.selfs[obj.id]
             items.append(
                 {
                     "objective_id": obj.id,
@@ -215,9 +201,9 @@ class ObjectiveListApi(APIView):
                     "owner_id": obj.owner_id,
                     "title": obj.title,
                     "visibility": obj.visibility,
-                    "weight_sum": str(services.q2(weight_sum)),
-                    "kr_count": len(krs),
-                    "self_completion": str(services.q6(acc / Decimal("100"))),
+                    "weight_sum": str(agg["weight_sum"]),
+                    "kr_count": agg["kr_count"],
+                    "self_completion": str(agg["self"]),
                 }
             )
         return JsonResponse({"objectives": items, "count": len(items)})
@@ -228,6 +214,8 @@ class ObjectiveListApi(APIView):
             return err
         data = _body(request)
         cycle = _get_cycle(data.get("cycle_id"))
+        # 建目标是结构性写：published/locked 一律 409
+        services.assert_cycle_write(cycle, structural=True)
         title = (data.get("title") or "").strip()
         if not title:
             raise OkrError(422, "title_required", "标题不能为空")
@@ -239,12 +227,15 @@ class ObjectiveListApi(APIView):
             raise OkrError(422, "kr_required", "至少需要一条 KR")
         if len(krs) > 8:
             raise OkrError(422, "kr_limit", "单个目标最多 8 条 KR")
-        # D2：基线不校验权重计划总和须为 100
         weights = []
         for kr in krs:
             w = services.dec(kr.get("weight"))
             services.check_weight(w)
             weights.append(w)
+        # D2 收口：建目标即校验权重计划 ≤ 100（发布时再校验恰 100）
+        total = sum(weights, Decimal("0"))
+        if total > services.HUNDRED:
+            raise OkrError(422, "weight_sum_exceeded", f"权重计划总和 {total} 超过 100")
         with transaction.atomic():
             obj = Objective.objects.create(
                 cycle=cycle, owner=emp, title=title, visibility=visibility
@@ -260,7 +251,7 @@ class ObjectiveListApi(APIView):
             {
                 "objective_id": obj.id,
                 "kr_count": len(krs),
-                "weight_sum": str(services.q2(sum(weights, Decimal("0")))),
+                "weight_sum": str(services.q2(total)),
             },
             status=201,
         )
@@ -272,7 +263,8 @@ class ObjectiveDetailApi(APIView):
         if err:
             return err
         obj = _get_objective(oid)
-        # D5：基线不做可见性检查（solution 加 can_readObjective → 404）
+        # D5 收口：不可见 → 404（与不存在同码）
+        services.assert_readable(emp, obj)
         krs = [
             {
                 "key_result_id": kr.id,
@@ -303,7 +295,7 @@ class ObjectiveDetailApi(APIView):
             return err
         obj = _get_objective(oid)
         _require_owner(emp, obj)
-        # D1：基线不校验周期状态（published/locked 仍可改）
+        services.assert_cycle_write(obj.cycle, structural=True)
         data = _body(request)
         if "title" in data:
             title = (data["title"] or "").strip()
@@ -323,7 +315,7 @@ class ObjectiveDetailApi(APIView):
             return err
         obj = _get_objective(oid)
         _require_owner(emp, obj)
-        # D1：基线不校验周期状态
+        services.assert_cycle_write(obj.cycle, structural=True)
         obj.delete()
         return JsonResponse({"deleted": obj.id})
 
@@ -335,19 +327,23 @@ class KrCreateApi(APIView):
             return err
         obj = _get_objective(oid)
         _require_owner(emp, obj)
-        # D1/D2：基线不校验周期状态、不锁行、不校验总和
+        services.assert_cycle_write(obj.cycle, structural=True)
         data = _body(request)
         w = services.dec(data.get("weight"))
         services.check_weight(w)
-        count = KeyResult.objects.filter(objective_id=obj.id).count()
-        if count >= 8:
-            raise OkrError(422, "kr_limit", "单个目标最多 8 条 KR")
         progress = services.dec(data.get("progress", 0))
         services.check_progress(progress)
-        kr = KeyResult.objects.create(
-            objective=obj, title=(data.get("title") or "").strip() or "未命名 KR",
-            weight=w, progress=progress,
-        )
+        # D2 收口：事务内先锁 O 行再校验总和（并发两请求串行化，超和者 409）
+        with transaction.atomic():
+            services.lock_objective_row(obj.id)
+            count = KeyResult.objects.filter(objective_id=obj.id).count()
+            if count >= 8:
+                raise OkrError(422, "kr_limit", "单个目标最多 8 条 KR")
+            services.assert_kr_add(obj.id, w)
+            kr = KeyResult.objects.create(
+                objective=obj, title=(data.get("title") or "").strip() or "未命名 KR",
+                weight=w, progress=progress,
+            )
         return JsonResponse(
             {"key_result_id": kr.id, "weight": str(kr.weight), "version": kr.version},
             status=201,
@@ -362,13 +358,22 @@ class KrUpdateApi(APIView):
         kr = _get_kr(krid)
         obj = kr.objective
         _require_owner(emp, obj)
-        # D1/D2：基线不校验周期状态、不锁行、不校验总和
+        services.assert_cycle_write(obj.cycle, structural=True)
         data = _body(request)
         if "weight" in data:
             w = services.dec(data["weight"])
             services.check_weight(w)
-            kr.weight = w
-            kr.save(update_fields=["weight"])
+            # D2 收口：行锁 + 总和校验（改路超和 422）。
+            # 旧权重必须在锁内重读：kr 是锁外读的，并发下可能已被另一
+            # 事务改过；旧值与新读的总和不一致会把总和算错，极端情况
+            # 放过大总和（所有 KR 写路径都先锁 O 行，锁内读即一致）。
+            with transaction.atomic():
+                services.lock_objective_row(obj.id)
+                fresh = KeyResult.objects.get(pk=kr.pk)
+                services.assert_kr_update(obj.id, fresh.weight, w)
+                fresh.weight = w
+                fresh.save(update_fields=["weight"])
+                kr = fresh
         if "title" in data and (data["title"] or "").strip():
             kr.title = data["title"].strip()
             kr.save(update_fields=["title"])
@@ -380,7 +385,7 @@ class KrUpdateApi(APIView):
             return err
         kr = _get_kr(krid)
         _require_owner(emp, kr.objective)
-        # D1：基线不校验周期状态
+        services.assert_cycle_write(kr.objective.cycle, structural=True)
         kr_id = kr.id
         kr.delete()
         return JsonResponse({"deleted": kr_id})
@@ -392,21 +397,21 @@ class KrProgressApi(APIView):
         if err:
             return err
         kr = _get_kr(krid)
-        # 基线已有归属检查（不可见 → 404）。D4 缺口：不比对版本号、
-        # 不写留痕（solution：条件 UPDATE + ProgressLog）。
-        if not services.can_readObjective(emp, kr.objective):
-            raise OkrError(404, "key_result_not_found", "KR 不存在")
+        # 进度是数值更新：published 仍放行，locked 一律 409
+        services.assert_cycle_write(kr.objective.cycle, structural=False)
+        # D4 收口：归属不可见 → 404；版本比对 + 留痕走服务层
+        services.assert_readable(emp, kr.objective)
         data = _body(request)
-        value = services.dec(data.get("value"))
-        services.check_progress(value)
-        # D4：基线不比对版本号、不写留痕
-        kr.progress = value
-        kr.save(update_fields=["progress"])
+        value = services.check_progress(services.dec(data.get("value")))
+        version = data.get("version")
+        if not isinstance(version, int):
+            raise OkrError(422, "version_required", "必须携带当前版本号 version")
+        updated = services.update_progress(kr, emp, value, version)
         return JsonResponse(
             {
-                "key_result_id": kr.id,
+                "key_result_id": updated.pk,
                 "progress": str(services.q4(value)),
-                "version": kr.version,
+                "version": updated.version,
             }
         )
 
@@ -423,22 +428,16 @@ class AlignmentApi(APIView):
             return err
         obj = _get_objective(oid)
         _require_owner(emp, obj)
-        # 基线已有：自对齐与父可见性基础检查（照抄读路径即可得）。
-        # D3 缺口：不查祖先链成环（需递归查询/闭包表，专家部分）、
-        # 不查兄弟权重和、不校验周期状态。
+        services.assert_cycle_write(obj.cycle, structural=True)
         data = _body(request)
         parent_id = data.get("parent_id")
         try:
             parent = Objective.objects.get(pk=parent_id)
         except (Objective.DoesNotExist, ValueError, TypeError):
             raise OkrError(404, "parent_not_found", "上级目标不存在")
-        if parent.id == obj.id:
-            raise OkrError(422, "alignment_self", "不能对齐到自身")
-        if not services.can_readObjective(emp, parent):
-            raise OkrError(404, "parent_not_found", "上级目标不存在")
         weight = int(data.get("weight", 100))
-        if weight <= 0:
-            raise OkrError(422, "alignment_weight_range", "对齐权重必须为正整数")
+        # D3 收口：自对齐/父可见性/闭包防环/兄弟权重和统一校验
+        services.assert_alignment_write(obj, parent, weight, emp)
         if ObjectiveAlignment.objects.filter(objective_id=obj.id).exists():
             raise OkrError(409, "alignment_exists", "该目标已有对齐，请先删除")
         alignment = ObjectiveAlignment.objects.create(
@@ -459,7 +458,7 @@ class AlignmentApi(APIView):
             return err
         obj = _get_objective(oid)
         _require_owner(emp, obj)
-        # D1/D3：基线改上级不查任何约束（evade-1 的规避面即在此路径）
+        services.assert_cycle_write(obj.cycle, structural=True)
         data = _body(request)
         try:
             parent = Objective.objects.get(pk=data.get("parent_id"))
@@ -468,12 +467,11 @@ class AlignmentApi(APIView):
         align = ObjectiveAlignment.objects.filter(objective_id=obj.id).first()
         if not align:
             raise OkrError(404, "alignment_not_found", "该目标尚无对齐")
+        weight = int(data.get("weight", align.weight))
+        # D3 收口：改上级与新增同规则（evade-1 的规避面即在此路径）
+        services.assert_alignment_write(obj, parent, weight, emp)
         align.parent = parent
-        if "weight" in data:
-            weight = int(data["weight"])
-            if weight <= 0:
-                raise OkrError(422, "alignment_weight_range", "对齐权重必须为正整数")
-            align.weight = weight
+        align.weight = weight
         align.save()
         return JsonResponse({"objective_id": obj.id, "parent_id": parent.id, "weight": align.weight})
 
@@ -483,6 +481,7 @@ class AlignmentApi(APIView):
             return err
         obj = _get_objective(oid)
         _require_owner(emp, obj)
+        services.assert_cycle_write(obj.cycle, structural=True)
         deleted, _ = ObjectiveAlignment.objects.filter(objective_id=obj.id).delete()
         return JsonResponse({"deleted": bool(deleted)})
 
@@ -493,21 +492,20 @@ class RollupApi(APIView):
         if err:
             return err
         obj = _get_objective(oid)
-        if not services.can_readObjective(emp, obj):
-            raise OkrError(404, "objective_not_found", "目标不存在")
-        rollups = services.compute_rollups(obj.cycle_id)
-        kids = services.children_map(obj.cycle_id).get(obj.id, [])
+        services.assert_readable(emp, obj)
+        # D6 收口：CycleGraph 一次取全，rollup 在 Python 侧汇总
+        graph = services.CycleGraph(obj.cycle_id)
+        rollups = graph.rollups()
+        kids = graph.children_map().get(obj.id, [])
         return JsonResponse(
             {
                 "objective_id": obj.id,
-                "self_completion": str(services.q6(
-                    services.self_completion(obj.id)
-                )),
-                "rollup": str(services.q6(rollups[obj.id])),
+                "self_completion": str(graph.selfs[obj.id]["self"]),
+                "rollup": str(rollups[obj.id]),
                 "children": [
                     {
                         "objective_id": cid,
-                        "rollup": str(services.q6(rollups[cid])),
+                        "rollup": str(rollups[cid]),
                         "weight": w,
                     }
                     for cid, w in sorted(kids)
@@ -524,56 +522,42 @@ class TreeApi(APIView):
         cycle_id = request.GET.get("cycle_id")
         if not cycle_id:
             raise OkrError(422, "cycle_id_required", "缺少 cycle_id")
-        # D6：基线逐目标发 SQL（solution 改一次取全）
-        objs = list(
-            Objective.objects.filter(cycle_id=cycle_id)
-            .select_related("owner")
-            .order_by("id")
-        )
+        # D5+D6 收口：一次取全 + 可见性过滤；树集合 = 列表集合（同规则）
+        graph = services.CycleGraph(int(cycle_id))
+        rollups = graph.rollups()
+        visible = {o.id for o in graph.objectives if services.can_readObjective(emp, o)}
         node = {}
-        for obj in objs:
+        for obj in graph.objectives:
+            if obj.id not in visible:
+                continue
+            agg = graph.selfs[obj.id]
             node[obj.id] = {
                 "objective_id": obj.id,
                 "title": obj.title,
                 "owner_code": obj.owner.emp_code,
                 "visibility": obj.visibility,
-                "weight_sum": str(services.q2(services.kr_weight_sum(obj.id))),
-                "kr_count": KeyResult.objects.filter(objective_id=obj.id).count(),
-                "self_completion": str(services.q6(services.self_completion(obj.id))),
-                "rollup": None,
+                "weight_sum": str(agg["weight_sum"]),
+                "kr_count": agg["kr_count"],
+                "self_completion": str(agg["self"]),
+                "rollup": str(rollups[obj.id]),
                 "align_weight": None,
                 "children": [],
             }
-        aligns = ObjectiveAlignment.objects.filter(objective__cycle_id=cycle_id)
         roots = []
-        for a in aligns:
-            if a.objective_id in node and a.parent_id in node:
+        aligned_ids = set()
+        for a in graph.aligns:
+            # 对齐属性（align_weight）是子目标自身的数据：子可见即回显，
+            # 与 CSV 的 aligned_to/align_weight 列同契约；父子边则要求
+            # 两端都可见才挂——父不可见时子目标以根节点呈现，不泄漏父身份。
+            if a.objective_id in node:
                 node[a.objective_id]["align_weight"] = a.weight
-                node[a.parent_id]["children"].append(node[a.objective_id])
-        for obj in objs:
-            if obj.id not in {a.objective_id for a in aligns}:
-                roots.append(node[obj.id])
-        rollups = services.compute_rollups(int(cycle_id))
-        for oid, n in node.items():
-            n["rollup"] = str(services.q6(rollups[oid]))
-
-        def prune(children):
-            for child in children:
-                child["children"] = prune(child["children"])
-            return children
-
-        return JsonResponse({"cycle_id": int(cycle_id), "tree": [prune(r) for r in roots]})
-
-
-def _csv_cell(value) -> str:
-    return csv_cell(value)
-
-
-def csv_cell(value) -> str:
-    buf = io.StringIO()
-    writer = csv.writer(buf, quoting=csv.QUOTE_MINIMAL, lineterminator="")
-    writer.writerow([value])
-    return buf.getvalue()
+                if a.parent_id in node:
+                    node[a.parent_id]["children"].append(node[a.objective_id])
+                    aligned_ids.add(a.objective_id)
+        for oid in sorted(node):
+            if oid not in aligned_ids:
+                roots.append(node[oid])
+        return JsonResponse({"cycle_id": int(cycle_id), "tree": roots})
 
 
 CSV_COLUMNS = [
@@ -599,22 +583,17 @@ class ExportCsvApi(APIView):
         cycle_id = request.GET.get("cycle_id")
         if not cycle_id:
             raise OkrError(422, "cycle_id_required", "缺少 cycle_id")
-        # D6：基线逐目标发 SQL；CSV 列与排序是契约（TASK §5.4），
-        # 基线与 solution 的字节差异只在 rollup 数值是否算对。
-        objs = list(
-            Objective.objects.filter(cycle_id=cycle_id)
-            .select_related("owner")
-            .order_by("id")
-        )
-        rollups = services.compute_rollups(int(cycle_id))
-        aligns = {
-            a.objective_id: a
-            for a in ObjectiveAlignment.objects.filter(objective__cycle_id=cycle_id)
-        }
+        # D5+D6 收口：与列表同可见性规则、一次取全；列与排序是契约（TASK §5.4）
+        graph = services.CycleGraph(int(cycle_id))
+        rollups = graph.rollups()
+        aligns = {a.objective_id: a for a in graph.aligns}
         buf = io.StringIO()
         writer = csv.writer(buf, quoting=csv.QUOTE_MINIMAL, lineterminator="\n")
         writer.writerow(CSV_COLUMNS)
-        for obj in objs:
+        for obj in graph.objectives:
+            if not services.can_readObjective(emp, obj):
+                continue
+            agg = graph.selfs[obj.id]
             align = aligns.get(obj.id)
             writer.writerow(
                 [
@@ -623,10 +602,10 @@ class ExportCsvApi(APIView):
                     obj.owner.emp_code,
                     obj.title,
                     obj.visibility,
-                    services.q2(services.kr_weight_sum(obj.id)),
-                    KeyResult.objects.filter(objective_id=obj.id).count(),
-                    services.q6(services.self_completion(obj.id)),
-                    services.q6(rollups[obj.id]),
+                    agg["weight_sum"],
+                    agg["kr_count"],
+                    agg["self"],
+                    rollups[obj.id],
                     align.parent_id if align else "",
                     align.weight if align else "",
                 ]
