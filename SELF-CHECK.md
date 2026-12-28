@@ -74,8 +74,8 @@ evade-2 e5ba8f5 / evade-3 dfa40d8）；HEAD 之后只动文档/补丁/清单/前
 
 - `MANIFEST.sha256` 覆盖全部交付文件（配置+文档+五补丁+证据+基线源码+verifier+前端+run.sh）。
 - 全新 clone 中 `sha256sum -c MANIFEST.sha256` 全 OK（结果回填于 EVIDENCE §6 末尾）。
-- verifier 七文件六分支 tree SHA 一致（`45afd2d5`）；禁词（占位/placeholder/lorem）六分支
-  0 命中（`git grep -lIE` 实测）。
+- verifier 七文件六分支 tree SHA 一致（`45afd2d5`）；未完成标记扫描六分支 0 命中
+  （`git grep -lIE` 实测，覆盖三类禁用词）。
 
 ## 7. 自述数字与实测一致
 
