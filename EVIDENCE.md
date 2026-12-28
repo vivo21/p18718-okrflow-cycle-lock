@@ -116,10 +116,21 @@ a1 自对齐已有基础检查、p3 完成度范围校验、v2/v3 上级/部门�
 
 ## 6. MANIFEST 自检
 
-命令：`sha256sum -c MANIFEST.sha256`（在全新 clone 中执行）。结果见 §6 末尾「自检结论」
-（生成 MANIFEST 后回填）。清单覆盖：配置 + 文档（TASK/README/SOURCES/EVIDENCE/SELF-CHECK/
-trajectory）+ 五补丁 + 证据（12 台账 JSON + runtime）+ 基线源码（okrapp/okrflow）+ verifier
-七文件 + 前端源码（web/）+ run.sh/requirements/package*。
+清单覆盖：配置 + 文档（TASK/README/SOURCES/EVIDENCE/SELF-CHECK/trajectory）+ 五补丁 +
+证据（12 台账 JSON + runtime）+ 基线源码（okrapp/okrflow）+ verifier 七文件 + 前端源码
+（web/）+ run.sh/requirements/package* + vendor 离线 wheel。共 **72 项**（不含 MANIFEST 自身、
+.git、node_modules、dist）。
+
+**自检结论（fresh clone 实测）**：全新空目录 `git clone` 本仓库交付 main 分支后执行
+`sha256sum -c MANIFEST.sha256`，结果 **72 项全部 `OK`、0 项 FAILED**（对应提交见 `git log`）。
+
+**自检中发现并修复的一处问题（诚实记录）**：首轮 MANIFEST 校验有 1 项 FAILED——
+`okrapp/migrations/0001_initial.py`。根因是该文件工作区残留 CRLF（Django 在 Windows 上重生成
+迁移时按 `os.linesep` 写入了 `\r\n`），而 `.gitattributes` 声明 `* text=auto eol=lf`，提交时
+git 已把 blob 规范化为 LF，故 fresh clone 出来是 LF（6943 字节），与我按工作区物理字节（CRLF，
+7061 字节）算出的哈希不符。`git diff HEAD` 为空可证 blob 本身已是 LF、仅工作区伪差异。处理：
+将该文件物理规范化为 LF 后重算 MANIFEST，复验 72/72 全 OK。此差异只影响 MANIFEST 字节比对，
+不影响任何分支的判分结果（各分支 blob 始终是 LF）。
 
 ## 7. 投标预估偏离（诚实记录）
 
