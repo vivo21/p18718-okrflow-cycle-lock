@@ -1,4 +1,4 @@
-"""okrflow API 视图（参考解：DRF APIView，JSON in/out）。
+"""okrflow API 视图（evade-1 规避分支：防环只查新增、PATCH 改上级不查）。
 
 端点契约见 TASK §5。相对基线的收口（缺陷编号见 TASK §2）：
 - 写门禁：locked 一律 409；published 拦结构性写（进度更新放行），
@@ -468,8 +468,9 @@ class AlignmentApi(APIView):
         if not align:
             raise OkrError(404, "alignment_not_found", "该目标尚无对齐")
         weight = int(data.get("weight", align.weight))
-        # D3 收口：改上级与新增同规则（evade-1 的规避面即在此路径）
-        services.assert_alignment_write(obj, parent, weight, emp)
+        # evade-1 规避点：误以为改上级不会成环，PATCH 路径跳过防环检查
+        # （仅新增路径查环）。正确实现应 POST/PATCH 同查（见 solution-ref）。
+        services.assert_alignment_write(obj, parent, weight, emp, check_cycle=False)
         align.parent = parent
         align.weight = weight
         align.save()

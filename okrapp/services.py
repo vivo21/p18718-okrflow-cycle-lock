@@ -1,4 +1,9 @@
-"""okrflow 服务层（参考解：闭包表 + 触发器 + 快照子表）。
+"""okrflow 服务层（evade-1 规避分支：闭包表防环但 PATCH 改上级跳过检查）。
+
+规避点：assert_alignment_write 新增 check_cycle 参数，PATCH 路径传
+False 跳过闭包表防环——误以为「改上级只是移动既有节点、不会成环」。
+结果：a3（三节点成环走 PATCH 改上级）漏检红，a2（两节点成环走新增）
+仍被新增路径拦住绿。恰红 1 例（a3），其余 29 例绿。
 
 相对基线（D1–D6）的收口：
 D1 周期状态机：publish 校验权重计划完整性（每目标 KR 权重和恰 100）；
@@ -7,9 +12,10 @@ D1 周期状态机：publish 校验权重计划完整性（每目标 KR 权重�
    assert_cycle_write。重复锁定幂等（不刷新 locked_at、不重写快照）。
 D2 权重约束：KR 增/改在事务内先锁所属 O 行（SELECT FOR UPDATE）再校验
    总和（增路超和 409、改路超和 422）；建目标校验计划 ≤ 100。
-D3 对齐防环：写入前查闭包表（ancestor=obj, descendant=parent 即成环），
-   POST/PATCH 同规则；另查兄弟权重和 ≤ 100。闭包表由迁移 0002 的
-   PG 触发器维护（objective 自环行 + alignment 增/改/删链行）。
+D3 对齐防环：写入前查闭包表（ancestor=obj, descendant=parent 即成环）；
+   另查兄弟权重和 ≤ 100。闭包表由迁移 0002 的 PG 触发器维护。
+   【evade-1 偏差】本分支 PATCH 改上级路径 check_cycle=False 跳过防环，
+   并非 POST/PATCH 同规则——这正是 a3 要拦的规避面。
 D4 进度乐观锁：select_for_update + 版本比对（不符 409），成功即写
    ProgressLog 留痕（old/new/version/操作人）。
 D5 可见性：详情/列表/搜索/树/导出统一走 can_readObjective /
@@ -341,13 +347,17 @@ def unlock_cycle(cycle: Cycle, actor: Employee):
 
 
 def assert_alignment_write(
-    child: Objective, parent: Objective, weight: int, requester: Employee
+    child: Objective, parent: Objective, weight: int, requester: Employee,
+    check_cycle: bool = True,
 ):
     """对齐写入前的全部约束（POST/PATCH 同规则）。
 
     顺序：自对齐 → 权重合法 → 父可见性 → 闭包表防环 → 兄弟权重和。
     环判定：闭包表已有 (ancestor=child, descendant=parent) 即 parent
     是 child 的后代，再对齐必成环。
+
+    check_cycle=False 时跳过防环（evade-1 规避点：误以为「改上级只是
+    移动既有节点、不会成环」，仅新增路径查环——PATCH 改上级可绕过）。
     """
     if parent.id == child.id:
         raise OkrError(422, "alignment_self", "不能对齐到自身")
@@ -357,7 +367,7 @@ def assert_alignment_write(
     # 不可读与「不存在」同码（不泄漏存在性）
     if not can_readObjective(requester, parent):
         raise OkrError(404, "parent_not_found", "上级目标不存在")
-    if ObjectiveClosure.objects.filter(
+    if check_cycle and ObjectiveClosure.objects.filter(
         ancestor_id=child.id, descendant_id=parent.id
     ).exists():
         raise OkrError(422, "alignment_cycle", "对齐会形成环，已拒绝")
