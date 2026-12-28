@@ -1,4 +1,9 @@
-"""okrflow 服务层（参考解：闭包表 + 触发器 + 快照子表）。
+"""okrflow 服务层（evade-2 规避分支：权重路径用浮点求和/序列化）。
+
+规避点：KR 权重和改用朴素 float 累加，API 回读按 round(x, 2) 序列化
+（str(round(100.0, 2)) == "100.0"，丢失两位小数的契约格式）。防环/
+快照/进度/可见性/查询与主解一致。恰红 1 例（w1），其余 29 例绿。
+以下 D1–D6 为相对基线的收口说明（D2 权重精度以本规避为准）：
 
 相对基线（D1–D6）的收口：
 D1 周期状态机：publish 校验权重计划完整性（每目标 KR 权重和恰 100）；
@@ -85,13 +90,19 @@ def check_progress(value: Decimal) -> Decimal:
     return value
 
 
-def kr_weight_sum(objective_id: int) -> Decimal:
+def kr_weight_sum(objective_id: int) -> float:
+    """【evade-2 规避点】朴素 float 累加 KR 权重（主解为 Decimal 精确求和）。
+
+    对本判分数据的干净两位小数值，float64 求和数值上恰好无误差；真正的
+    破绽在序列化：round(x, 2) 后 str() 丢掉两位小数的契约格式
+    （"100.0" != "100.00"），w1 回读断言即红。
+    """
     rows = KeyResult.objects.filter(objective_id=objective_id).values_list(
         "weight", flat=True
     )
-    total = Decimal("0")
+    total = 0.0
     for w in rows:
-        total += w
+        total += float(w)
     return total
 
 
@@ -129,10 +140,13 @@ class CycleGraph:
         self.selfs = {}
         for o in self.objectives:
             acc = o.acc_sum if o.acc_sum is not None else Decimal("0")
-            wsum = o.weight_sum if o.weight_sum is not None else Decimal("0")
+            # 【evade-2 规避点】权重和转 float 再 round(2)：数值对干净数据
+            # 无损，但 str() 序列化丢两位小数（"100.0"），列表/树/CSV 回读
+            # 与建目标响应均不符合契约格式。完成度（self/rollup）仍为 Decimal。
+            wsum = float(o.weight_sum) if o.weight_sum is not None else 0.0
             self.selfs[o.id] = {
                 "kr_count": o.kr_count or 0,
-                "weight_sum": q2(wsum),
+                "weight_sum": round(wsum, 2),
                 "self": q6(acc / HUNDRED),
             }
         self.aligns = list(
@@ -388,8 +402,12 @@ def lock_objective_row(objective_id: int) -> Objective:
 
 
 def assert_kr_add(objective_id: int, new_weight: Decimal):
-    """新增 KR 前的总和校验：超 100 → 409（并发冲突语义）。"""
-    total = kr_weight_sum(objective_id) + new_weight
+    """新增 KR 前的总和校验：超 100 → 409（并发冲突语义）。
+
+    【evade-2】kr_weight_sum 已是 float 口径，此处保持 float 算术
+    （主解为 Decimal 精确算术）；比较语义与主解一致。
+    """
+    total = kr_weight_sum(objective_id) + float(new_weight)
     if total > HUNDRED:
         raise OkrError(
             409, "weight_sum_exceeded",
@@ -398,8 +416,11 @@ def assert_kr_add(objective_id: int, new_weight: Decimal):
 
 
 def assert_kr_update(objective_id: int, old_weight: Decimal, new_weight: Decimal):
-    """改 KR 权重前的总和校验：超 100 → 422（输入校验语义）。"""
-    total = kr_weight_sum(objective_id) - old_weight + new_weight
+    """改 KR 权重前的总和校验：超 100 → 422（输入校验语义）。
+
+    【evade-2】float 口径，同 assert_kr_add。
+    """
+    total = kr_weight_sum(objective_id) - float(old_weight) + float(new_weight)
     if total > HUNDRED:
         raise OkrError(
             422, "weight_sum_exceeded",

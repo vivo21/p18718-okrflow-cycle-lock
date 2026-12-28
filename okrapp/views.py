@@ -1,4 +1,8 @@
-"""okrflow API 视图（参考解：DRF APIView，JSON in/out）。
+"""okrflow API 视图（evade-2 规避分支：权重路径朴素 float 求和/序列化）。
+
+规避点：建目标计划总和、KR 权重和聚合、回读序列化均走 float round(2)
+（str(round(100.0, 2)) == "100.0"，丢两位小数契约格式）。防环/快照/
+进度/可见性/查询与主解一致。恰红 1 例（w1），其余 29 例绿。
 
 端点契约见 TASK §5。相对基线的收口（缺陷编号见 TASK §2）：
 - 写门禁：locked 一律 409；published 拦结构性写（进度更新放行），
@@ -233,7 +237,10 @@ class ObjectiveListApi(APIView):
             services.check_weight(w)
             weights.append(w)
         # D2 收口：建目标即校验权重计划 ≤ 100（发布时再校验恰 100）
-        total = sum(weights, Decimal("0"))
+        # 【evade-2 规避点】计划总和用朴素 float 累加、响应按 round(2) 序列化
+        # （str(round(100.0, 2)) == "100.0"，丢两位小数契约）。DB 仍存 Decimal，
+        # 比较语义与主解一致（float/Decimal 数值比较对干净值无损）。
+        total = sum((float(w) for w in weights), 0.0)
         if total > services.HUNDRED:
             raise OkrError(422, "weight_sum_exceeded", f"权重计划总和 {total} 超过 100")
         with transaction.atomic():
@@ -251,7 +258,8 @@ class ObjectiveListApi(APIView):
             {
                 "objective_id": obj.id,
                 "kr_count": len(krs),
-                "weight_sum": str(services.q2(total)),
+                # 【evade-2】float round(2) 序列化（主解为 q2(Decimal) 两位小数）
+                "weight_sum": str(round(total, 2)),
             },
             status=201,
         )
