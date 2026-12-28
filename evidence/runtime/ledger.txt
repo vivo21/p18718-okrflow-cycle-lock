@@ -1,0 +1,48 @@
+p18718 ledger @ 2026-12-28T10:12:31Z
+
+===== BRANCH main =====
+HEAD=44e176c
+SUMMARY total=30 passed=12 failed=18
+FAIL: c 组：周期与状态 c2 发布后目标结构不可改：改标题/加 KR/建对齐均 409
+FAIL: c 组：周期与状态 c3 锁定后任何写请求 409（改标题/改进度/加 KR）
+FAIL: a 组：对齐与防环 a2 两节点成环 422（O2→O1 已存在，再 O1→O2 被拒）
+FAIL: a 组：对齐与防环 a3 三节点成环 422（PATCH 改上级路径，独占 verify-g 防污染）
+FAIL: w 组：权重与并发 w2 新增 KR 超权重和 409 且回滚（库内无残留）
+FAIL: w 组：权重与并发 w3 并发两请求各增一条 KR：恰一条成功，权重和恰 100
+FAIL: w 组：权重与并发 w4 更新权重致总和不合法 422（单条超限与总和超限都拦）
+FAIL: p 组：进度与版本 p1 版本号陈旧 409；携带当前版本成功且版本递增
+FAIL: p 组：进度与版本 p2 每次成功更新写留痕行（old/new/version/操作人）
+FAIL: v 组：可见性 v1 本人可读私有目标；同级同事读 404
+FAIL: v 组：可见性 v4 列表与搜索按可见性过滤，不泄漏不可见目标
+FAIL: l 组：锁定快照与审计 l1 快照加权完成度与锁定瞬间实时计算一致
+FAIL: l 组：锁定快照与审计 l2 锁定后读快照不变（底层数据被改也不动）
+FAIL: l 组：锁定快照与审计 l3 管理员解锁 200 且写审计行
+FAIL: l 组：锁定快照与审计 l4 普通角色（非 admin）解锁 403 且周期保持锁定
+FAIL: l 组：锁定快照与审计 l5 快照可导出为合法 JSON（形状契约）
+FAIL: q 组：查询与导出 q1 进度列表单请求 SQL ≤ 4（400 目标无 N+1）
+FAIL: q 组：查询与导出 q2 目录树一次取全 + rollup/oracle 逐点一致 + CSV 导出逐字节稳定
+
+===== BRANCH solution =====
+HEAD=08b2363
+SUMMARY total=30 passed=30 failed=0
+
+===== BRANCH alt-ref =====
+HEAD=8e40b82
+SUMMARY total=30 passed=30 failed=0
+
+===== BRANCH evade-1 =====
+HEAD=fefdef4
+SUMMARY total=30 passed=29 failed=1
+FAIL: a 组：对齐与防环 a3 三节点成环 422（PATCH 改上级路径，独占 verify-g 防污染）
+
+===== BRANCH evade-2 =====
+HEAD=e5ba8f5
+SUMMARY total=30 passed=29 failed=1
+FAIL: w 组：权重与并发 w1 权重计划恰 100 的建目标 201 且回读 100.00
+
+===== BRANCH evade-3 =====
+HEAD=dfa40d8
+SUMMARY total=30 passed=29 failed=1
+FAIL: l 组：锁定快照与审计 l2 锁定后读快照不变（底层数据被改也不动）
+
+===== DONE @ 2026-12-28T10:14:23Z =====
