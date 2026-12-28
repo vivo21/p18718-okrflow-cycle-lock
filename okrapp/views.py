@@ -1,4 +1,4 @@
-"""okrflow API 视图（参考解：DRF APIView，JSON in/out）。
+"""okrflow API 视图（evade-3 规避分支：锁定不存快照、快照 API 实时算）。
 
 端点契约见 TASK §5。相对基线的收口（缺陷编号见 TASK §2）：
 - 写门禁：locked 一律 409；published 拦结构性写（进度更新放行），
@@ -29,7 +29,6 @@ from .auth import require_employee
 from .errors import OkrError
 from .models import (
     Cycle,
-    CycleSnapshot,
     KeyResult,
     Objective,
     ObjectiveAlignment,
@@ -151,19 +150,21 @@ class CycleSnapshotApi(APIView):
         if err:
             return err
         cycle = _get_cycle(cid)
-        snaps = CycleSnapshot.objects.filter(cycle_id=cycle.id).order_by("objective_id")
-        if not snaps.exists():
-            raise OkrError(404, "snapshot_not_found", "该周期没有锁定快照")
+        # 【evade-3 规避点】不读存储快照，读时实时计算 self/rollup。形状与
+        # 主解 API 一致，但值不冻结——锁定后底层数据被改，读值随之变
+        # （l2 冻结语义红）。graph.objectives 已按 id 升序，输出确定。
+        graph = services.CycleGraph(cycle.id)
+        rollups = graph.rollups()
         payload = {
             "cycle_id": cycle.id,
             "locked_at": cycle.locked_at.isoformat() if cycle.locked_at else None,
             "objectives": [
                 {
-                    "objective_id": s.objective_id,
-                    "self_completion": str(s.self_completion.quantize(Decimal("0.000001"))),
-                    "rollup": str(s.rollup.quantize(Decimal("0.000001"))),
+                    "objective_id": o.id,
+                    "self_completion": str(graph.selfs[o.id]["self"]),
+                    "rollup": str(rollups[o.id]),
                 }
-                for s in snaps
+                for o in graph.objectives
             ],
         }
         body = json.dumps(payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False)

@@ -1,4 +1,9 @@
-"""okrflow 服务层（参考解：闭包表 + 触发器 + 快照子表）。
+"""okrflow 服务层（evade-3 规避分支：闭包表防环正确，但锁定不存快照）。
+
+规避点：lock_cycle 不写 CycleSnapshot 子表，快照 API（views）读时实时
+计算——锁定后底层数据被改，「快照」随之变化，冻结语义被破坏（l2 红）。
+防环/权重/进度/可见性/查询与主解一致。恰红 1 例（l2），其余 29 例绿。
+以下 D1–D6 为相对基线的收口说明（D1 快照部分以本规避为准）：
 
 相对基线（D1–D6）的收口：
 D1 周期状态机：publish 校验权重计划完整性（每目标 KR 权重和恰 100）；
@@ -30,7 +35,6 @@ from .errors import OkrError
 from .models import (
     Cycle,
     CycleAudit,
-    CycleSnapshot,
     Employee,
     KeyResult,
     Objective,
@@ -271,51 +275,37 @@ def publish_cycle(cycle: Cycle, actor: Employee):
 
 
 def lock_cycle(cycle: Cycle, actor: Employee):
-    """发布 → 锁定：admin 角色；事务内落逐目标快照（子表）+ 审计。
+    """发布 → 锁定：admin 角色；事务内改状态 + 写审计。
 
-    重复锁定幂等：不刷新 locked_at、不重写快照、不重复审计。
-    解锁不删快照（历史证据保留）；再锁定按新值 upsert。
+    【evade-3 规避点】锁定不存快照：不写 CycleSnapshot 子表，快照 API
+    在读时实时计算 self/rollup。后果是锁定后底层数据被改，「快照」随之
+    变化——冻结语义被破坏（l2 红）。其余状态机/审计/门禁与主解一致。
+    重复锁定幂等：不刷新 locked_at、不重复审计。
     """
     _require_admin(actor)
     if cycle.status == Cycle.STATUS_LOCKED:
         return {
             "cycle_id": cycle.id,
             "status": cycle.status,
-            "snapshot_count": CycleSnapshot.objects.filter(cycle_id=cycle.id).count(),
+            "snapshot_count": Objective.objects.filter(cycle_id=cycle.id).count(),
             "idempotent": True,
         }
     if cycle.status != Cycle.STATUS_PUBLISHED:
         raise OkrError(409, "cycle_not_published", "仅已发布周期可锁定")
     with transaction.atomic():
-        graph = CycleGraph(cycle.id)
-        rollups = graph.rollups()
         now = timezone.now()
-        CycleSnapshot.objects.filter(cycle_id=cycle.id).delete()
-        CycleSnapshot.objects.bulk_create(
-            [
-                CycleSnapshot(
-                    cycle_id=cycle.id,
-                    objective_id=o.id,
-                    self_completion=graph.selfs[o.id]["self"],
-                    rollup=rollups[o.id],
-                    locked_at=now,
-                    locked_by_id=actor.id,
-                )
-                for o in graph.objectives
-            ]
-        )
         cycle.status = Cycle.STATUS_LOCKED
         cycle.locked_at = now
         cycle.locked_by_id = actor.id
         cycle.save(update_fields=["status", "locked_at", "locked_by"])
         CycleAudit.objects.create(
             cycle=cycle, action=CycleAudit.ACTION_LOCK, actor=actor,
-            detail={"snapshot_count": len(graph.objectives)},
+            detail={"snapshot_count": Objective.objects.filter(cycle_id=cycle.id).count()},
         )
     return {
         "cycle_id": cycle.id,
         "status": cycle.status,
-        "snapshot_count": len(graph.objectives),
+        "snapshot_count": Objective.objects.filter(cycle_id=cycle.id).count(),
         "idempotent": False,
     }
 
