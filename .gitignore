@@ -1,0 +1,7 @@
+.venv/
+node_modules/
+web/dist/
+web/node_modules/
+__pycache__/
+*.pyc
+evidence/raw/*.log
