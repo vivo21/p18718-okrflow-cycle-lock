@@ -78,7 +78,8 @@
 - 六分支主树台账：main 12/18、solution 30/30、alt-ref 30/30、evade-1/2/3 各恰红 1（EVIDENCE §1）。
 - 全新空目录 clone → `run.sh` 离线全链路 → solution 30/30；六分支 clone 复跑红集逐例一致
   （EVIDENCE §2）。
-- verifier 七文件六分支 tree SHA 一致（`45afd2d5`）；禁词六分支 0；MANIFEST.sha256 覆盖全交付文件。
+- verifier 七文件六分支 tree SHA 一致（`45afd2d5`）；未完成标记扫描六分支 0（依赖清单包名
+  合法残留词形申报见 SELF-CHECK）；MANIFEST.sha256 覆盖全交付文件。
 
 **踩坑**
 - evade-2 浮点标定：实测 float64 对干净判分数据（33.33+33.33+33.34）求和恰好 =100.0，naive

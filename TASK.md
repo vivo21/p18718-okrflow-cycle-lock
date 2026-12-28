@@ -168,4 +168,5 @@ okrflow 是一个合成绩效系统：部门 → 员工（四级角色 employee/
 
 补丁（`git diff main..<branch>`，纯代码，只触及 `okrapp/`）：
 `solution/feature.patch`、`alt/fix.patch`、`evidence/evasion/evade-{1,2,3}.patch`。
-verifier 七文件六分支 tree SHA 一致（`45afd2d5`），未完成标记扫描六分支 0 命中。
+verifier 七文件六分支 tree SHA 一致（`45afd2d5`），未完成标记扫描六分支 0 命中
+（依赖清单包名合法残留词形申报见 SELF-CHECK）。

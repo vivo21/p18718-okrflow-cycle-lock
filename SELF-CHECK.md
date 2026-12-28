@@ -74,12 +74,14 @@ evade-2 e5ba8f5 / evade-3 dfa40d8）；HEAD 之后只动文档/补丁/清单/前
 
 - `MANIFEST.sha256` 覆盖全部交付文件（配置+文档+五补丁+证据+基线源码+verifier+前端+run.sh）。
 - 全新 clone 中 `sha256sum -c MANIFEST.sha256` 全 OK（结果回填于 EVIDENCE §6 末尾）。
-- verifier 七文件六分支 tree SHA 一致（`45afd2d5`）；未完成标记扫描六分支 0 命中
+- verifier 七文件六分支 tree SHA 一致（`45afd2d5`）；未完成标记扫描六分支源文件与文档 0 命中
   （`git grep -lIE` 实测，覆盖三类禁用词）。
+- 合法残留词形申报：`package-lock.json` 依赖清单中的上游包名含英文禁词词根（npm 工具链
+  元数据，非文案），不属源文件与文档命中范围。
 
 ## 7. 自述数字与实测一致
 
-- 本报告中所有计数（30/30、12/18、恰红 1 例、tree SHA、禁词 0、dist 哈希）均回读自
+- 本报告中所有计数（30/30、12/18、恰红 1 例、tree SHA、未完成标记扫描 0、dist 哈希）均回读自
   `evidence/` 下的 JSON/日志，非凭记忆。台账由 vitest JSON reporter + node 解析生成
   （`evidence/runtime/ledger.txt` 为人读版）。
 

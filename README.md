@@ -8,7 +8,7 @@ JSONB 快照）是两套正确实现，同跑 30/30；`evade-1/2/3` 是三类规
 任务说明、验收口径、偏差声明与证据以 `main` 分支的 `TASK.md`、`EVIDENCE.md` 为准；
 `main` 上另有五补丁（`solution/feature.patch`、`alt/fix.patch`、`evidence/evasion/*.patch`）
 与 `MANIFEST.sha256`。其余分支只带同一份代码树与逐字节一致的 `verifier/`
-（tree SHA `45afd2d5`，禁词 0）。
+（tree SHA `45afd2d5`，未完成标记扫描 0 命中；依赖清单包名合法残留词形申报见 SELF-CHECK）。
 
 ## 分支一览
 
